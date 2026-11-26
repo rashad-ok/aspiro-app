@@ -1,0 +1,7 @@
+{
+  "name": "Aspiro",
+  "description": "Role-based academic and placement platform with YouTube lecture assessments, ATS resume builder, dynamic competency tracking, and mock interview simulator.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}
