@@ -16,10 +16,8 @@ import {
   RotateCcw,
   Youtube,
   ClipboardCheck,
-  RefreshCw,
   ExternalLink,
-  Plus,
-  RotateCcw as ResetIcon,
+  ArrowRight,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useCareer } from '../lib/CareerContext';
@@ -43,20 +41,29 @@ interface QuizQuestion {
   explanation: string;
 }
 
+function isChannelUrl(input: string): boolean {
+  const value = input.trim().toLowerCase();
+  return (
+    value.includes('/@') ||
+    value.includes('/channel/') ||
+    value.includes('/c/') ||
+    value.includes('/user/') ||
+    value.startsWith('@')
+  );
+}
+
 export default function CourseHubScreen() {
-  const { user, analytics, saveQuizAttempt, searchQuery } = useCareer();
-  const isStaff = user?.role === 'staff';
+  const { analytics, saveQuizAttempt, searchQuery } = useCareer();
 
   const [channelUrl, setChannelUrl] = useState(DEFAULT_CHANNEL_URL);
-  const [channelInput, setChannelInput] = useState(DEFAULT_CHANNEL_URL);
   const [channelName, setChannelName] = useState('ACEW Edu Videos - Electric Circuit Analysis');
   const [videos, setVideos] = useState<ChannelVideo[]>([]);
   const [loadingChannel, setLoadingChannel] = useState(true);
   const [activeVideo, setActiveVideo] = useState<ChannelVideo | null>(null);
 
-  const [manualVideoUrl, setManualVideoUrl] = useState('');
-  const [manualVideoTitle, setManualVideoTitle] = useState('');
-  const [libraryError, setLibraryError] = useState('');
+  const [linkInput, setLinkInput] = useState('');
+  const [submittingLink, setSubmittingLink] = useState(false);
+  const [linkError, setLinkError] = useState('');
 
   const [quizPhase, setQuizPhase] = useState<'idle' | 'loading' | 'active' | 'review'>('idle');
   const [questions, setQuestions] = useState<QuizQuestion[]>([]);
@@ -71,13 +78,11 @@ export default function CourseHubScreen() {
     setQuizError('');
   };
 
-  const loadChannel = async () => {
+  const loadDefaultChannel = async () => {
     setLoadingChannel(true);
     try {
       const data = await fetchYouTubeChannelVideos();
-      const loadedUrl = data.channelUrl || DEFAULT_CHANNEL_URL;
-      setChannelUrl(loadedUrl);
-      setChannelInput(loadedUrl);
+      setChannelUrl(data.channelUrl || DEFAULT_CHANNEL_URL);
       setChannelName(data.channelName || 'ACEW Edu Videos - Electric Circuit Analysis');
       const list: ChannelVideo[] = data.videos || [];
       setVideos(list);
@@ -92,60 +97,48 @@ export default function CourseHubScreen() {
   };
 
   useEffect(() => {
-    loadChannel();
+    loadDefaultChannel();
   }, []);
 
-  const applyChannelUrl = async (targetUrl: string) => {
-    const cleanUrl = targetUrl.trim() || DEFAULT_CHANNEL_URL;
-    setLoadingChannel(true);
-    setLibraryError('');
+  const handleLinkSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = linkInput.trim();
+    if (!raw) return;
+
+    setLinkError('');
+    setSubmittingLink(true);
+
     try {
-      const data = await updateYouTubeChannelUrl(cleanUrl);
-      const nextUrl = data.channelUrl || cleanUrl;
-      setChannelUrl(nextUrl);
-      setChannelInput(nextUrl);
-      setChannelName(data.channelName || 'Course Lectures');
+      const videoId = extractYouTubeVideoId(raw);
+      if (videoId && !isChannelUrl(raw)) {
+        const singleVideo: ChannelVideo = {
+          youtubeId: videoId,
+          title: `Lecture Video (${videoId})`,
+          module: 'Video Link',
+          duration: 'Lecture',
+          description: `Lecture video ${videoId}`,
+        };
+        setVideos((prev) => [singleVideo, ...prev.filter((v) => v.youtubeId !== videoId)]);
+        setActiveVideo(singleVideo);
+        setLinkInput('');
+        resetQuizState();
+        return;
+      }
+
+      const data = await updateYouTubeChannelUrl(raw);
+      const nextUrl = data.channelUrl || raw;
       const list: ChannelVideo[] = data.videos || [];
+      setChannelUrl(nextUrl);
+      setChannelName(data.channelName || 'Course Lectures');
       setVideos(list);
       setActiveVideo(list[0] || null);
+      setLinkInput('');
       resetQuizState();
     } catch (err: any) {
-      setLibraryError(err.message || 'Could not load YouTube channel.');
+      setLinkError(err?.message || 'Enter a valid YouTube video link or channel link.');
     } finally {
-      setLoadingChannel(false);
+      setSubmittingLink(false);
     }
-  };
-
-  const handleSaveChannelUrl = async () => {
-    await applyChannelUrl(channelInput);
-  };
-
-  const handleResetDefaultChannel = async () => {
-    await applyChannelUrl(DEFAULT_CHANNEL_URL);
-  };
-
-  const handleAddManualVideo = (e: React.FormEvent) => {
-    e.preventDefault();
-    setLibraryError('');
-    const youtubeId = extractYouTubeVideoId(manualVideoUrl);
-    if (!youtubeId) {
-      setLibraryError('Paste a valid YouTube video URL (youtube.com/watch?v=..., youtu.be/..., or a 11-char video ID).');
-      return;
-    }
-
-    const customVideo: ChannelVideo = {
-      youtubeId,
-      title: manualVideoTitle.trim() || `Custom Lecture (${youtubeId})`,
-      module: 'Custom Video',
-      duration: 'Custom',
-      description: manualVideoTitle.trim() || `Custom lecture video ${youtubeId}`,
-    };
-
-    setVideos((prev) => [customVideo, ...prev.filter((v) => v.youtubeId !== youtubeId)]);
-    setActiveVideo(customVideo);
-    setManualVideoUrl('');
-    setManualVideoTitle('');
-    resetQuizState();
   };
 
   const handleSelectVideo = (video: ChannelVideo) => {
@@ -237,102 +230,30 @@ export default function CourseHubScreen() {
             Lecture Library &amp; Video Assessments
           </h2>
           <p className="text-muted text-sm mt-1">
-            Watch lectures from the attached channel or add any single video / channel link, then take an MCQ test generated from that lecture.
+            Paste a video link to open its test or a channel link to load all channel videos into the sidebar.
           </p>
         </div>
 
-        {/* Official Channel Update for Faculty/Staff */}
-        {isStaff && (
-          <div className="flex items-center gap-2 w-full lg:w-auto">
-            <input
-              type="text"
-              value={channelInput}
-              onChange={(e) => setChannelInput(e.target.value)}
-              placeholder="Official YouTube channel URL..."
-              className="field text-xs py-2 lg:w-72"
-            />
-            <HolographicButton
-              variant="secondary"
-              size="sm"
-              onClick={handleSaveChannelUrl}
-              loading={loadingChannel}
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Update Channel
-            </HolographicButton>
-          </div>
-        )}
+        <form onSubmit={handleLinkSubmit} className="flex items-center gap-2 w-full lg:w-auto">
+          <input
+            type="text"
+            value={linkInput}
+            onChange={(e) => setLinkInput(e.target.value)}
+            placeholder="Paste video link or YouTube channel link..."
+            className="field text-xs py-2.5 lg:w-80"
+          />
+          <HolographicButton type="submit" size="sm" loading={submittingLink}>
+            Load
+            <ArrowRight className="w-3.5 h-3.5" />
+          </HolographicButton>
+        </form>
       </div>
 
-      {/* Add Single Video Link + Load Any Channel Link + Default Reset */}
-      <GlassCard className="p-4 space-y-4">
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          <form onSubmit={handleAddManualVideo} className="space-y-2">
-            <label className="eyebrow block text-[11px]">Add Single Video Link</label>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={manualVideoUrl}
-                onChange={(e) => setManualVideoUrl(e.target.value)}
-                placeholder="Paste YouTube video link (youtu.be/... or watch?v=...)"
-                className="field text-xs py-2 flex-1"
-              />
-              <input
-                type="text"
-                value={manualVideoTitle}
-                onChange={(e) => setManualVideoTitle(e.target.value)}
-                placeholder="Lecture title (optional)"
-                className="field text-xs py-2 sm:w-44"
-              />
-              <HolographicButton type="submit" size="sm" className="shrink-0">
-                <Plus className="w-3.5 h-3.5" />
-                Add Video
-              </HolographicButton>
-            </div>
-          </form>
-
-          <div className="space-y-2">
-            <label className="eyebrow block text-[11px]">Load All Videos from a YouTube Channel</label>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={channelInput}
-                onChange={(e) => setChannelInput(e.target.value)}
-                placeholder="https://www.youtube.com/@channelname"
-                className="field text-xs py-2 flex-1"
-              />
-              <HolographicButton
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={handleSaveChannelUrl}
-                loading={loadingChannel}
-                className="shrink-0"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Load Channel
-              </HolographicButton>
-              <HolographicButton
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={handleResetDefaultChannel}
-                disabled={loadingChannel}
-                className="shrink-0"
-              >
-                <ResetIcon className="w-3.5 h-3.5" />
-                Default
-              </HolographicButton>
-            </div>
-          </div>
+      {linkError && (
+        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-rust text-xs font-medium">
+          {linkError}
         </div>
-
-        {libraryError && (
-          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-rust text-xs font-medium">
-            {libraryError}
-          </div>
-        )}
-      </GlassCard>
+      )}
 
       {loadingChannel ? (
         <GlassCard className="p-12 text-center space-y-3">
