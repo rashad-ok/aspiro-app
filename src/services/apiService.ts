@@ -107,3 +107,11 @@ export async function updateYouTubeChannelUrl(channelUrl: string) {
 export async function fetchYouTubeTranscript(videoId: string) {
   return request(`/youtube/transcript/${encodeURIComponent(videoId)}`);
 }
+export function extractYouTubeVideoId(input: string): string | null {
+  const trimmed = input.trim();
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  const match = trimmed.match(
+    /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|v\/|shorts\/))([a-zA-Z0-9_-]{11})/
+  );
+  return match ? match[1] : null;
+}
