@@ -1,120 +1,123 @@
 const express = require('express');
 const router = express.Router();
 
-const DEFAULT_CHANNEL =
+const DEFAULT_CHANNEL_URL =
   process.env.DEFAULT_YOUTUBE_CHANNEL ||
   'https://www.youtube.com/@electriccircuitanalysis7159';
 
-let activeChannelUrl = DEFAULT_CHANNEL;
+let activeChannelUrl = DEFAULT_CHANNEL_URL;
 
 function extractChannelIdFromHtml(html) {
-  const match =
-    html.match(/"channelId":"(UC[a-zA-Z0-9_-]{22})"/) ||
-    html.match(/channel_id=(UC[a-zA-Z0-9_-]{22})/);
-  return match ? match[1] : null;
+  const patterns = [
+    /"channelId":"(UC[a-zA-Z0-9_-]{22})"/,
+    /"externalId":"(UC[a-zA-Z0-9_-]{22})"/,
+    /channel_id=(UC[a-zA-Z0-9_-]{22})/,
+    /https:\/\/www\.youtube\.com\/channel\/(UC[a-zA-Z0-9_-]{22})/,
+  ];
+  for (const re of patterns) {
+    const match = html.match(re);
+    if (match && match[1]) return match[1];
+  }
+  return null;
 }
 
 async function resolveChannelId(channelUrl) {
-  const cleanUrl = (channelUrl || DEFAULT_CHANNEL).trim();
-  const directMatch = cleanUrl.match(/\/channel\/(UC[a-zA-Z0-9_-]{22})/);
+  const trimmed = (channelUrl || DEFAULT_CHANNEL_URL).trim();
+  const directMatch = trimmed.match(/\/channel\/(UC[a-zA-Z0-9_-]{22})/);
   if (directMatch) return directMatch[1];
 
-  const targetUrl = cleanUrl.startsWith('http')
-    ? cleanUrl
-    : `https://www.youtube.com/${cleanUrl.startsWith('@') ? cleanUrl : '@' + cleanUrl}`;
+  const normalizedUrl = trimmed.startsWith('http')
+    ? trimmed
+    : `https://www.youtube.com/${trimmed.startsWith('@') ? trimmed : '@' + trimmed}`;
 
-  const res = await fetch(targetUrl, {
-    headers: { 'User-Agent': 'Mozilla/5.0' },
+  const res = await fetch(normalizedUrl, {
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      'Accept-Language': 'en-US,en;q=0.9',
+    },
   });
+
+  if (!res.ok) {
+    throw new Error(`YouTube returned status ${res.status} when loading channel.`);
+  }
+
   const html = await res.text();
-  return extractChannelIdFromHtml(html);
+  const channelId = extractChannelIdFromHtml(html);
+  if (!channelId) {
+    throw new Error('Could not find channel ID from that YouTube URL.');
+  }
+  return channelId;
 }
 
-async function fetchAllChannelVideos(channelUrl) {
+async function fetchChannelVideos(channelUrl) {
   const channelId = await resolveChannelId(channelUrl);
-  if (!channelId) {
-    throw new Error('Could not resolve YouTube channel ID from that URL.');
-  }
-
-  // If YOUTUBE_API_KEY is set on Render, paginate through the full uploads playlist (all videos)
-  if (process.env.YOUTUBE_API_KEY) {
-    const uploadsPlaylistId = 'UU' + channelId.slice(2);
-    let videos = [];
-    let pageToken = '';
-
-    do {
-      const apiUrl =
-        `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50` +
-        `&playlistId=${uploadsPlaylistId}&key=${process.env.YOUTUBE_API_KEY}` +
-        (pageToken ? `&pageToken=${pageToken}` : '');
-      const resp = await fetch(apiUrl);
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error?.message || 'YouTube API error');
-
-      for (const item of data.items || []) {
-        const vid = item.snippet?.resourceId?.videoId;
-        if (!vid) continue;
-        videos.push({
-          id: vid,
-          videoId: vid,
-          title: item.snippet.title,
-          module: item.snippet.channelTitle || 'Channel Lecture',
-          duration: 'Lecture',
-          thumbnail: item.snippet.thumbnails?.high?.url || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
-          publishedAt: item.snippet.publishedAt,
-        });
-      }
-      pageToken = data.nextPageToken || '';
-    } while (pageToken);
-
-    return { channelId, channelUrl, videos };
-  }
-
-  // Fallback without API key: YouTube public RSS feed (latest 15 channel uploads)
   const feedUrl = `https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`;
-  const xmlRes = await fetch(feedUrl);
-  const xml = await xmlRes.text();
-
-  const entries = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)];
-  const channelTitleMatch = xml.match(/<title>([^<]+)<\/title>/);
-  const channelTitle = channelTitleMatch ? channelTitleMatch[1] : 'Course Channel';
-
-  const videos = entries.map((m) => {
-    const block = m[1];
-    const vid = (block.match(/<yt:videoId>([^<]+)<\/yt:videoId>/) || [])[1] || '';
-    const title = (block.match(/<title>([^<]+)<\/title>/) || [])[1] || 'Untitled Lecture';
-    const publishedAt = (block.match(/<published>([^<]+)<\/published>/) || [])[1] || '';
-    return {
-      id: vid,
-      videoId: vid,
-      title,
-      module: channelTitle,
-      duration: 'Lecture',
-      thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
-      publishedAt,
-    };
+  const xmlRes = await fetch(feedUrl, {
+    headers: { 'User-Agent': 'Mozilla/5.0' },
   });
 
-  return { channelId, channelUrl, videos };
+  if (!xmlRes.ok) {
+    throw new Error('Could not load YouTube channel video feed.');
+  }
+
+  const xml = await xmlRes.text();
+  const entries = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)];
+  const titleMatch = xml.match(/<title>([^<]+)<\/title>/);
+  const channelName = titleMatch ? titleMatch[1] : 'YouTube Channel';
+
+  const videos = entries
+    .map((match) => {
+      const block = match[1];
+      const youtubeId =
+        (block.match(/<yt:videoId>([^<]+)<\/yt:videoId>/) || [])[1] || '';
+      const title =
+        (block.match(/<title>([^<]+)<\/title>/) || [])[1] || 'Untitled Lecture';
+      const publishedAt =
+        (block.match(/<published>([^<]+)<\/published>/) || [])[1] || '';
+      const description =
+        (block.match(/<media:description>([\s\S]*?)<\/media:description>/) || [])[1] ||
+        title;
+
+      if (!youtubeId) return null;
+      return {
+        youtubeId,
+        title,
+        module: channelName,
+        duration: 'Lecture',
+        publishedAt,
+        description,
+      };
+    })
+    .filter(Boolean);
+
+  return { channelId, channelUrl, channelName, videos };
 }
 
 router.get('/channel', async (req, res) => {
   try {
-    const result = await fetchAllChannelVideos(activeChannelUrl);
-    res.json({ ...result, defaultChannelUrl: DEFAULT_CHANNEL });
+    const result = await fetchChannelVideos(activeChannelUrl);
+    res.json(result);
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(400).json({
+      error: err.message || 'Unable to fetch default channel videos.',
+      channelUrl: activeChannelUrl,
+      videos: [],
+    });
   }
 });
 
 router.put('/channel', async (req, res) => {
   try {
-    const nextUrl = (req.body?.channelUrl || '').trim() || DEFAULT_CHANNEL;
-    const result = await fetchAllChannelVideos(nextUrl);
+    const nextUrl = (req.body?.channelUrl || '').trim() || DEFAULT_CHANNEL_URL;
+    const result = await fetchChannelVideos(nextUrl);
     activeChannelUrl = nextUrl;
-    res.json({ ...result, defaultChannelUrl: DEFAULT_CHANNEL });
+    res.json(result);
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(400).json({
+      error: err.message || 'Unable to fetch videos from that channel link.',
+      videos: [],
+    });
   }
 });
 

@@ -80,6 +80,7 @@ export default function CourseHubScreen() {
 
   const loadDefaultChannel = async () => {
     setLoadingChannel(true);
+    setLinkError('');
     try {
       const data = await fetchYouTubeChannelVideos();
       setChannelUrl(data.channelUrl || DEFAULT_CHANNEL_URL);
@@ -89,8 +90,11 @@ export default function CourseHubScreen() {
       if (list.length > 0) {
         setActiveVideo((prev) => prev || list[0]);
       }
-    } catch (err) {
-      console.error('Failed to load YouTube channel:', err);
+      if (data.error && list.length === 0) {
+        setLinkError(data.error);
+      }
+    } catch (err: any) {
+      setLinkError(err?.message || 'Could not load default channel videos.');
     } finally {
       setLoadingChannel(false);
     }
@@ -128,10 +132,13 @@ export default function CourseHubScreen() {
       const data = await updateYouTubeChannelUrl(raw);
       const nextUrl = data.channelUrl || raw;
       const list: ChannelVideo[] = data.videos || [];
+      if (list.length === 0) {
+        throw new Error(data.error || 'No videos were found for this channel link.');
+      }
       setChannelUrl(nextUrl);
       setChannelName(data.channelName || 'Course Lectures');
       setVideos(list);
-      setActiveVideo(list[0] || null);
+      setActiveVideo(list[0]);
       setLinkInput('');
       resetQuizState();
     } catch (err: any) {
